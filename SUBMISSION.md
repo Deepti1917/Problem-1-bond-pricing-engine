@@ -1,9 +1,12 @@
 # Problem 1 – High-Precision Bond Pricing Engine
 
 **Candidate Name:** Deepti Srivastava
+
 **Institution & Roll Identifier:** Vellore Institute of Technology | 23BCE11425
+
 **GitHub Repository Link:** https://github.com/Deepti1917/Problem-1-bond-pricing-engine
-**Target Commit Hash:** ebae4b590db9a69e8865541717e1ea261273905a
+
+**Target Commit Hash:** bd2cf38dcd25c385965689174a404c5191629e62
 
 ## 1. Problem Definition
 - Build a deterministic, high-throughput bond pricing engine that handles term-sheet conventions, day-count fractions, cash-flow schedules, business-day rolling and price elasticity.
