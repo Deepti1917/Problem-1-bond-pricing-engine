@@ -1,100 +1,84 @@
-# SUBMISSION.md
+# Problem 1 – High-Precision Bond Pricing Engine
 
-## 1. Overview
+**Candidate Name:** Deepti Srivastava
+**Institution & Roll Identifier:** Vellore Institute of Technology | 23BCE11425
+**GitHub Repository Link:** https://github.com/Deepti1917/Problem-1-bond-pricing-engine
+**Target Commit Hash:** See submission form (HEAD of main)
 
-A Java 21 bond pricing engine built in four gated stages. It computes clean price, dirty price, accrued interest, modified duration, convexity and yield elasticity. A Spring Boot 3.3.5 layer provides REST endpoints and a virtual-thread batch service. A Docker image runs an automated audit and a 10,000-bond benchmark end to end.
+## 1. Problem Definition
+- Build a deterministic, high-throughput bond pricing engine that handles term-sheet conventions, day-count fractions, cash-flow schedules, business-day rolling and price elasticity.
+- Outputs per bond: clean price, dirty price, accrued interest, modified duration, convexity, yield elasticity.
 
-**Stack:** Java 21, Spring Boot 3.3.5, Maven, big-math 2.3.2, Jollyday 2.24.0 (offline calendars), HdrHistogram 2.2.2, JUnit 5 with MockMvc, Docker (`maven:3.9-eclipse-temurin-21` → `eclipse-temurin:21-jre-alpine`).
+## 2. Solution Approach with Use Case
+**User flow (e.g., a trading desk pricing a book of bonds):**
+1. Submit a bond (coupon, frequency, maturity, settlement, yield, day-count, rolling rule) to `POST /api/v1/bonds/price`.
+2. Submit up to 10,000 bonds to `/batch-price`; results return in input order, with per-item errors.
+3. Run the Docker image to audit all invariants and benchmark 10,000 bonds in one command.
 
-## 2. Stage Summary
+**Trade-offs:**
+- `BigDecimal` over `double`: exact decimal results and determinism, at the cost of speed.
+- Stateless engine with no Spring annotations: easy to unit test and safe to share across threads.
+- Virtual threads over a platform thread pool: simple per-bond isolation and cheap concurrency.
 
-| Stage | Delivered |
-|---|---|
-| 1 | Domain records (`BondRequest`, `CashFlowPeriod`, `PricingResult`, `BatchItemResult`), rolling rules (Unadjusted, Following, Modified Following), day counts (30/360 US, ACT/360, ACT/365, ACT/ACT ISDA) |
-| 2 | `ScheduleGenerator`, `BondPricingEngine` (stateless, no Spring annotations) |
-| 3 | `BondInvariantTest` covering 5 mathematical and business-day invariants |
-| 4 | `BatchPricingService`, `BondController`, `BenchmarkCliRunner`, multi-stage Dockerfile, Makefile |
+## 3. User Interface Design
+N/A. REST API and CLI only (no UI was built).
 
-## 3. Numerical Guarantees
+## 4. System Architecture & Technical Approach
+**Formulation:**
+- Dirty price = sum of CF_i × DF(t_i), with DF from `BigDecimalMath.pow`. Clean = dirty − accrued.
+- Modified duration and convexity use a central finite difference (dy = 0.0001). Yield elasticity Ep = −D_mod × y (Ep = 0 when y = 0).
 
-- All calculations use `BigDecimal` at `MathContext.DECIMAL128`, with no `double` or `float`.
-- Output is rounded once at the boundary: scale 8, `RoundingMode.HALF_EVEN`.
-- `clean = dirty - accrued` is enforced at the boundary, so `clean + accrued == dirty` to 8 decimal places.
-- Discount factors use `BigDecimalMath.pow`.
-- Modified duration and convexity use a central finite difference (`dy = 0.0001`). Yield elasticity is `Ep = -D_mod * y`, with `Ep = 0` when `y == 0`.
+**Date separation:**
+- Coupon cash flows use unadjusted dates.
+- Accrued runs from unadjusted T_prev to rolled T_settle (0 on coupon dates and for zero-coupon bonds).
+- Discounting uses rolled dates.
+- The schedule is generated backward from maturity at k × (12/frequency) months, which prevents month-end drift.
 
-## 4. Date Separation
+**Components:**
+- Day counts: 30/360 US, ACT/360, ACT/365, ACT/ACT ISDA. Rolling: Unadjusted, Following, Modified Following.
+- `ScheduleGenerator` and `BondPricingEngine`. `BatchPricingService` runs on `Executors.newVirtualThreadPerTaskExecutor()` bounded by `Semaphore(256)`.
+- Stack: Java 21, Spring Boot 3.3.5, big-math 2.3.2, Jollyday 2.24.0 (offline holiday calendars), HdrHistogram 2.2.2.
 
-- **Coupon cash flow `CF_i`:** unadjusted dates.
-- **Accrued interest:** unadjusted `T_prev` to rolled `T_settle`. It is 0 on coupon dates and for zero-coupon bonds.
-- **Discounting `t_i`:** rolled dates.
-- The schedule is generated backward from maturity using `k * (12 / frequency)` months, which prevents month-end drift.
+## 5. Invariants, Concurrency & Edge Conditions
+**Invariants:**
+- All math uses `BigDecimal` at `DECIMAL128`; no `double` or `float`.
+- Output is rounded once, at the boundary (scale 8, HALF_EVEN).
+- clean + accrued == dirty to 8 decimal places.
+- Batch results keep input order 0..N−1; each item has its own try/catch, so one bad bond cannot fail the batch; batches are capped at 10,000.
 
-## 5. Batch & API Layer
+**Tested edge cases (23/23 JUnit tests pass):**
+- 30/360 US month-end rules and Modified Following rollback.
+- Par-bond exactness (100.00000000).
+- Zero-coupon closed-form parity; accrued = 0 on coupon dates.
+- Price-yield strict monotonicity.
+- Taylor shock accuracy (+1 bp / +100 bps).
+- API errors: 400, 413 (batch limit), per-item errors in batch mode.
 
-- `BatchPricingService` uses `Executors.newVirtualThreadPerTaskExecutor()` bounded by `Semaphore(256)`.
-- Results keep input order 0..N-1, each item has its own try/catch, and batches are capped at 10,000.
-- Latency percentiles come from HdrHistogram.
-- Endpoints are `POST /api/v1/bonds/price`, `/schedule` and `/batch-price`.
-- Status behavior: `400 VALIDATION_ERROR`, `413 BATCH_LIMIT_EXCEEDED`, and `200` with per-item errors in batch mode.
-- Logging is metadata only, with no request bodies or per-bond values.
-
-## 6. Verified Results
-
-**JUnit 5: 23/23 passing, 0 failures, 0 errors** (`Stage1FoundationTest` 10, `Stage2PricingEngineTest` 5, `BondInvariantTest` 5, `Stage4BatchAndApiTest` 3).
-
-**Docker `--benchmark` audit: 6/6 invariants PASS**
-1. 30/360 US and Modified Following rollback
-2. Par-bond exactness (`100.00000000`)
-3. Cash-flow and clean + accrued reconciliation
-4. Zero-coupon closed-form parity
-5. Price-yield strict monotonicity
-6. Taylor shock accuracy (+1 bp / +100 bps)
-
-**10,000-bond benchmark** (succeeded 10,000, failed 0):
+## 6. Empirical Benchmarks & Performance Metrics
+Docker `--benchmark`: 6/6 audit invariants PASS. 10,000 bonds: 10,000 succeeded, 0 failed.
 
 | Metric | Value |
 |---|---|
-| Total wall time | 18,359.386 ms |
+| Wall time | 18,359.386 ms |
 | Throughput | 544.7 bonds/sec |
-| p50 | 15.767 ms |
-| p95 | 59.007 ms |
-| p99 | 99.967 ms |
+| p50 / p95 / p99 | 15.767 / 59.007 / 99.967 ms |
+| App boot | 3.014 s |
 
-This is under the 30-second target. Application boot time was 3.014 s with zero external network calls.
+- Latency percentiles come from HdrHistogram.
+- Run inside the Docker image (`maven:3.9-eclipse-temurin-21` build, `eclipse-temurin:21-jre-alpine` runtime) on synthetic generated bonds.
+- Hardware: AMD Ryzen 5 5500U (2.10 GHz), 8 GB RAM (7.33 GB usable), Windows 11 Home 25H2 (build 26200.9974), x64.
 
-## 7. Run Instructions
+## 7. Trade-Off Analysis & Scalability Limits
+**Trade-offs:**
+- Exact `BigDecimal` math costs throughput versus `double`.
+- Central differences cost extra repricings per bond versus closed-form derivatives.
 
-```bash
-# Build, audit and benchmark
-docker build -t bond-pricing-engine . && docker run --rm bond-pricing-engine
+**At 10× scale (100,000 bonds; not yet profiled, so these are hypotheses):**
+- CPU-bound `BigDecimalMath.pow` discounting, repeated by the finite-difference repricings, likely dominates.
+- Batch results are held in memory, and the 10,000 cap forces chunking.
+- Remediation: analytic duration/convexity, cached discount factors per schedule, chunked or streamed batches, and horizontal scale-out behind a queue.
 
-# REST API server
-docker run --rm -p 8080:8080 bond-pricing-engine --server.port=8080
-
-# Tests
-mvn clean test
-```
-
-## 8. AI-Assisted Engineering & Bug Catches
-
-**30/360 US Non-EOM mismatch.**
-- A hand-calculated test fixture asserted `30/360` for `2025-01-31` to `2025-03-01`.
-- `Thirty360Convention` computed `D1' = min(31, 30) = 30` and `D2' = 1`. That gives `30*(3-1) + (1-30) = 31/360`.
-- I checked the implementation against the specified two-step rule (`D2' = 30` iff `D2 == 31 && D1' == 30`) and corrected the fixture to `31`, not the code.
-- The Stage 3 prompt claimed `D1=30, D2=31` yields 1 day. Under the same rule, `D1'=30` and `D2'=30` give `0/360`. `D1=29, D2=31` gives `2/360`.
-- `BondInvariantTest` asserts the spec-correct values.
-
-**Jollyday `ServiceLoader` failure.**
-- `HolidayManager.getInstance(...)` threw `IllegalStateException: Cannot instantiate datasource instance because there is no implementations`, caused by `JacksonConfigurationService` failing to instantiate.
-- The first fix added `jackson-dataformat-xml`, `jackson-datatype-jsr310`, `jackson-module-jakarta-xmlbind-annotations` and `jakarta.xml.bind-api`. The failure persisted.
-- Inspecting the `jollyday-jackson-2.24.0` POM showed it pulls in Jackson 3 (`tools.jackson.dataformat:jackson-dataformat-xml:3.2.4`), which needs `jackson-annotations:2.22`. Spring Boot 3.3.5's BOM had downgraded it to `2.17.2`.
-- Pinning `com.fasterxml.jackson.core:jackson-annotations:2.22` fixed it, with no extra libraries, and holiday calendars stay fully offline.
-
-**MockMvc 404s in Stage 4.**
-- All three `Stage4BatchAndApiTest` endpoints returned 404 while the 20 earlier tests passed. MockMvc routes by URL string, so `javac` could not flag a controller that was not registered.
-- I verified `BondController` sat in `com.yubi.bondengine.api` under the `@SpringBootApplication` root package with `@RestController`. After `mvn clean test`, all 23 tests passed.
-
-## 9. Scope
-
-Everything above was built and verified in the Stage 1–4 logs. No UI or other features were built.
+## 8. AI Assistance Audit Log
+- **AI Tools Used:** Gemini (Neon), Claude, VS Code, NotebookLM, GitHub.
+- **Bug 1 – 30/360 US Non-EOM Mismatch:** An AI-assisted test asserted `30/360` for `2025-01-31` to `2025-03-01`, and a prompt claimed `D1=30, D2=31` gives `1/360`. Per the two-step rule (`D1'=min(31,30)=30`, `D2'=30` iff `D2==31 && D1'==30`), those yield `31/360` and `0/360`. Fixed the test fixtures, keeping `Thirty360Convention` intact.
+- **Bug 2 – Jollyday `ServiceLoader` Failure:** `HolidayManager.getInstance` threw `IllegalStateException` (`JacksonConfigurationService`). Initial AI fix added XML/JAXB dependencies without effect. Inspecting `jollyday-jackson-2.24.0` POM showed it needs `jackson-annotations:2.22`, downgraded to `2.17.2` by Spring Boot's BOM. Pinned `jackson-annotations:2.22` in `pom.xml`.
